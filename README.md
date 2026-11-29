@@ -62,12 +62,49 @@ docker compose exec mysql sh -c 'mysql -u"$MYSQL_USER" -p"$MYSQL_PASSWORD" olymp
 
 Щоб запустити стрим з нуля, видаліть папку `checkpoint/` і таблицю `athlete_enriched_agg`.
 
-### Скриншоти
+### Скриншоти (частина 1)
 
 - Дані з вихідного Kafka-топіку: [screenshots/part1_kafka_topic.png](screenshots/part1_kafka_topic.png)
 - Дані в базі MySQL: [screenshots/part1_mysql.png](screenshots/part1_mysql.png)
 
 ## Частина 2: Building an End-to-End Batch Data Lake
 
-Airflow має підключення `spark_default` -> `spark://spark-master:7077`. DAG кладеться в папку `dags/`,
-Spark-скрипти запускаються через `SparkSubmitOperator`.
+Файли в папці [dags/](dags/):
+
+| Файл | Що робить |
+|---|---|
+| [landing_to_bronze.py](dags/landing_to_bronze.py) | завантажує csv з ftp-сервера в `datalake/landing`, зберігає в parquet у `datalake/bronze/{table}` |
+| [bronze_to_silver.py](dags/bronze_to_silver.py) | чистка тексту в усіх текстових колонках (UDF), дедублікація, запис у `datalake/silver/{table}` |
+| [silver_to_gold.py](dags/silver_to_gold.py) | join за `athlete_id`, середні зріст і вага по `sport, medal, sex, country_noc` + `timestamp`, запис у `datalake/gold/avg_stats` |
+| [project_solution.py](dags/project_solution.py) | DAG `ruslana_fp_batch_datalake`: три `SparkSubmitOperator` послідовно |
+
+Airflow має підключення `spark_default` -> `spark://spark-master:7077`. Папки landing/bronze/silver/gold
+лежать у спільному Docker volume `datalake`, змонтованому в Airflow, spark-master і spark-worker за шляхом
+`/opt/project/datalake`, тож шляхи однакові для драйвера та executors. Подивитися вміст:
+
+```bash
+docker compose exec airflow ls -R /opt/project/datalake
+```
+
+Запуск: http://localhost:8080 (логін `AIRFLOW_ADMIN_USER` / `AIRFLOW_ADMIN_PASSWORD` з `.env`) ->
+DAG `ruslana_fp_batch_datalake` -> **Trigger DAG**, або з терміналу:
+
+```bash
+docker compose exec airflow airflow dags unpause ruslana_fp_batch_datalake
+docker compose exec airflow airflow dags trigger ruslana_fp_batch_datalake
+```
+
+Таблиці кожного етапу виводяться в лог відповідної задачі (Graph -> задача -> Logs).
+
+Результат запуску: bronze — 155 861 атлет і 316 834 результати; silver — дедублікація прибрала 1 208
+дублікатів з `athlete_event_results`; gold — 10 905 рядків у `avg_stats`.
+
+**Примітка щодо даних.** У 961 атлета вага задана діапазоном (напр. `80-82`). Функція чистки тексту видаляє `-`,
+і з `80-82` вийшло б число `8082`. Тому в `bronze_to_silver.py` нечислові значення `height`/`weight`
+замінюються на null перед чисткою — так само, як у частині 1 відкидаються нечислові значення.
+
+### Скриншоти (частина 2)
+
+- Граф відпрацьованого DAG: [screenshots/part2_dag_graph.png](screenshots/part2_dag_graph.png)
+- Вивід таблиць: [landing_to_bronze](screenshots/part2_landing_to_bronze.png),
+  [bronze_to_silver](screenshots/part2_bronze_to_silver.png), [silver_to_gold](screenshots/part2_silver_to_gold.png)

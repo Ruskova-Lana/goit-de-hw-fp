@@ -17,4 +17,11 @@ RUN pip install --no-cache-dir kafka-python==2.2.15 python-dotenv==1.0.1
 
 ENV PATH="/opt/spark/bin:${PATH}" \
     PYSPARK_PYTHON=python3
+
+# Run Spark as the same uid as Airflow (50000), so files that executors write to the shared
+# datalake volume can be committed (renamed) by a driver running in the Airflow container.
+RUN useradd -u 50000 -g 0 -m -s /bin/bash airflow \
+ && mkdir -p /opt/spark/work /opt/spark/logs /opt/project/datalake \
+ && chown -R 50000:0 /opt/spark/work /opt/spark/logs /opt/project
+USER 50000
 WORKDIR /opt/project

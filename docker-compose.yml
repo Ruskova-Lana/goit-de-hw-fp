@@ -8,6 +8,8 @@ x-spark: &spark
   env_file: .env
   volumes:
     - ./:/opt/project
+    # data lake (landing/bronze/silver/gold) on a shared Docker volume, see README
+    - datalake:/opt/project/datalake
 
 services:
   # ---------- MySQL: olympic_dataset (athlete_bio, athlete_event_results, results table) ----------
@@ -54,6 +56,10 @@ services:
   spark-master:
     <<: *spark
     command: /opt/spark/bin/spark-class org.apache.spark.deploy.master.Master
+    environment:
+      # Each app gets 2 of the worker's 4 cores by default, so the part 1 stream and the
+      # part 2 DAG jobs can run at the same time instead of waiting for each other.
+      SPARK_MASTER_OPTS: "-Dspark.deploy.defaultCores=2"
     ports:
       - "8081:8080"   # Spark master UI (8080 is taken by Airflow)
     depends_on:
@@ -79,20 +85,26 @@ services:
     environment:
       AIRFLOW__CORE__LOAD_EXAMPLES: "false"
       AIRFLOW__CORE__DAGS_FOLDER: /opt/project/dags
-      # conn_id spark_default -> our Spark master
-      AIRFLOW_CONN_SPARK_DEFAULT: spark://spark-master:7077
-    command: >
-      bash -c "airflow db migrate &&
-               airflow users create --role Admin --username $${AIRFLOW_ADMIN_USER}
-                 --password $${AIRFLOW_ADMIN_PASSWORD} --firstname Admin --lastname User
-                 --email admin@example.com || true;
-               exec airflow standalone"
+      # conn_id spark_default -> our Spark master (the Spark provider needs the scheme inside host)
+      AIRFLOW_CONN_SPARK_DEFAULT: '{"conn_type": "spark", "host": "spark://spark-master", "port": 7077}'
+    # Create (or reset) the admin user from .env before standalone starts, otherwise
+    # standalone creates "admin" with a random password.
+    command:
+      - bash
+      - -c
+      - |
+        airflow db migrate
+        airflow users create --role Admin --username "$${AIRFLOW_ADMIN_USER}" --password "$${AIRFLOW_ADMIN_PASSWORD}" --firstname Admin --lastname User --email admin@example.com \
+          || airflow users reset-password --username "$${AIRFLOW_ADMIN_USER}" --password "$${AIRFLOW_ADMIN_PASSWORD}"
+        exec airflow standalone
     ports:
       - "8080:8080"
     volumes:
       - ./:/opt/project
+      - datalake:/opt/project/datalake
     depends_on:
       - spark-master
 
 volumes:
   mysql-data:
+  datalake:

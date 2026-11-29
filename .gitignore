@@ -6,3 +6,4 @@ data/
 logs/
 metastore_db/
 derby.log
+datalake/
