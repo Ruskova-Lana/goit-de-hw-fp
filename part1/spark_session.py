@@ -4,11 +4,10 @@ import config
 
 
 def build_spark(app_name: str) -> SparkSession:
+    # Master (spark://spark-master:7077) is passed by spark-submit; Kafka and MySQL jars are in the image.
     spark = (
         SparkSession.builder
         .appName(app_name)
-        .config("spark.jars", config.JDBC_JAR)
-        .config("spark.jars.packages", config.KAFKA_PACKAGE)
         .config("spark.sql.shuffle.partitions", "4")
         .getOrCreate()
     )

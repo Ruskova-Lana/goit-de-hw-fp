@@ -1,11 +1,12 @@
-"""End-to-end streaming pipeline (final project, part 1).
+"""Фінальний проєкт, частина 1: End-to-End Streaming Pipeline.
 
-1. Read athletes' physical data from MySQL (olympic_dataset.athlete_bio).
-2. Keep only rows where height and weight are present and numeric.
-3. Read competition results from the input Kafka topic.
-4. Join the results stream with the bio data on athlete_id.
-5. Average height and weight per sport, medal, sex and country_noc, plus a timestamp.
-6. foreachBatch: write each micro-batch to (a) the output Kafka topic and (b) MySQL.
+Етап 1: зчитування фізичних показників атлетів з MySQL (olympic_dataset.athlete_bio).
+Етап 2: фільтрація рядків, де зріст або вага порожні чи не є числами.
+Етап 3: зчитування результатів змагань з Kafka-топіку і перетворення JSON у DataFrame
+        (запис у топік з MySQL - у produce_events_to_kafka.py).
+Етап 4: об'єднання з біологічними даними за ключем athlete_id.
+Етап 5: середній зріст і вага для кожного виду спорту, медалі, статі, країни + timestamp.
+Етап 6: стрим через forEachBatch у а) вихідний Kafka-топік, b) базу даних MySQL.
 """
 from pyspark.sql import DataFrame
 from pyspark.sql import functions as F
@@ -16,10 +17,11 @@ from spark_session import build_spark, read_mysql
 
 spark = build_spark("AthleteStreamingPipeline")
 
-# --- 1. Bio data from MySQL ---------------------------------------------------
+# Етап 1: зчитування даних фізичних показників атлетів з MySQL-таблиці athlete_bio
 bio_df = read_mysql(spark, config.SOURCE_DB, config.BIO_TABLE)
 
-# --- 2. Filter: height and weight must be non-empty numbers -----------------
+# Етап 2: фільтрація - відкидаємо рядки, де зріст або вага порожні чи не є числами
+# (cast у double дає null для порожніх і нечислових значень)
 bio_df = (
     bio_df
     .withColumn("height", F.col("height").cast("double"))
@@ -28,7 +30,7 @@ bio_df = (
     .select("athlete_id", "sex", "country_noc", "height", "weight")
 )
 
-# --- 3. Competition results from Kafka ---------------------------------------
+# Етап 3: зчитування даних з результатами змагань з Kafka-топіку athlete_event_results
 event_schema = StructType([
     StructField("edition", StringType()),
     StructField("edition_id", StringType()),
@@ -48,25 +50,26 @@ events_stream = (
     .options(**config.spark_kafka_options())
     .option("subscribe", config.INPUT_TOPIC)
     .option("startingOffsets", "earliest")
-    .option("maxOffsetsPerTrigger", 5000)
+    .option("maxOffsetsPerTrigger", 50000)
     .option("failOnDataLoss", "false")
     .load()
-    # JSON -> DataFrame: every JSON field becomes its own column
+    # Етап 3: перетворення JSON у DataFrame - кожне поле JSON стає окремою колонкою
     .select(F.from_json(F.col("value").cast("string"), event_schema).alias("e"))
     .select("e.*")
-    # No medal is a valid target value too
+    # Відсутність медалі - теж валідне значення target
     .withColumn("medal", F.coalesce(F.col("medal"), F.lit("nan")))
 )
 
-# --- 4. Join stream with static bio data on athlete_id -----------------------
-# Both sides have athlete_id and country_noc: keep the event's athlete_id and the bio's country_noc.
+# Етап 4: об'єднання результатів змагань з Kafka з біологічними даними з MySQL за ключем athlete_id
+# (обидві таблиці мають athlete_id і country_noc - лишаємо по одній колонці)
 joined = events_stream.join(
     bio_df,
     events_stream.athlete_id.cast("int") == bio_df.athlete_id.cast("int"),
     "inner",
 ).drop(bio_df.athlete_id).drop(events_stream.country_noc)
 
-# --- 5. Aggregate ------------------------------------------------------------
+# Етап 5: середній зріст і вага для кожного виду спорту, типу медалі (або її відсутності),
+# статі та країни (country_noc) + timestamp, коли зроблено розрахунок
 aggregated = (
     joined
     .groupBy("sport", "medal", "sex", "country_noc")
@@ -78,7 +81,7 @@ aggregated = (
 )
 
 
-# --- 6. Fan-out each micro-batch to Kafka and MySQL ---------------------------
+# Етап 6: обробка кожного мікробатчу через forEachBatch (FanOut: Kafka + MySQL)
 def foreach_batch_function(batch_df: DataFrame, batch_id: int) -> None:
     if batch_df.isEmpty():
         return
@@ -86,7 +89,7 @@ def foreach_batch_function(batch_df: DataFrame, batch_id: int) -> None:
     print(f"Batch {batch_id}: {batch_df.count()} rows")
     batch_df.show(10, truncate=False)
 
-    # a) output Kafka topic
+    # Етап 6.а): запис у вихідний Kafka-топік
     (
         batch_df
         .select(F.to_json(F.struct(*batch_df.columns)).alias("value"))
@@ -96,7 +99,7 @@ def foreach_batch_function(batch_df: DataFrame, batch_id: int) -> None:
         .save()
     )
 
-    # b) MySQL
+    # Етап 6.b): запис у базу даних MySQL
     (
         batch_df.write.format("jdbc")
         .option("url", config.jdbc_url(config.TARGET_DB))
@@ -110,6 +113,7 @@ def foreach_batch_function(batch_df: DataFrame, batch_id: int) -> None:
     batch_df.unpersist()
 
 
+# Етап 6: запуск стриму з forEachBatch
 (
     aggregated.writeStream
     .foreachBatch(foreach_batch_function)

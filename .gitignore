@@ -2,3 +2,7 @@
 checkpoint/
 __pycache__/
 spark-warehouse/
+data/
+logs/
+metastore_db/
+derby.log
